@@ -17,6 +17,11 @@ and buys nothing.
 | `rippled-validator.cfg` | 30–60 minutes | 20–50 GB | 16–32 GB | validators |
 | `rippled-full.cfg` | complete | 12–20 TB | 64–128 GB | archives and explorers |
 | `rippled-standalone.cfg` | its own chain | under 1 GB | 2 GB | local development |
+| `rippled-testnet.cfg`, `rippled-devnet.cfg` | 5–10 minutes | 6–12 GB | 2–4 GB | the light profile on a test network |
+
+The test network profiles differ from `rippled-light.cfg` only in `[ips]`, `[network_id]` and
+`[validators_file]`. The validator list (`validators-testnet.txt`, `validators-devnet.txt`) is what
+decides which chain the node follows; `[network_id]` only helps it find peers.
 
 Disk and memory figures are planning estimates, not measurements. Full history grows continuously:
 size it for where the ledger will be, not where it is.
@@ -61,7 +66,7 @@ so a standalone node without the list behaves like a node from before those amen
 and every release retires more names. Generate the list for the version you run:
 
 ```bash
-bash scripts/generate-amendments.sh 3.4.0
+bash scripts/generate-amendments.sh 3.4.1
 ```
 
 Pass the same version pinned in `docker/Dockerfile`. See

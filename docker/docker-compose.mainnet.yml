@@ -1,5 +1,11 @@
-version: "3.8"
-
+# Mainnet node built from docker/Dockerfile.
+#
+# Swap the mounted profile for any other from configs/ (rippled-light.cfg, rippled-api.cfg,
+# rippled-extended.cfg, rippled-validator.cfg, rippled-full.cfg); see docs/profiles.md.
+#
+# Admin JSON-RPC (5005) listens on the container's loopback in every shipped profile, so it is not
+# published: a published port cannot reach it. Use it from inside the container:
+#   docker exec xrpl-mainnet xrpld server_info
 services:
   rippled:
     build:
@@ -9,15 +15,8 @@ services:
     container_name: xrpl-mainnet
     restart: unless-stopped
     volumes:
-    #При желании можешь заменить rippled-api.cfg на rippled-light.cfg или любой другой.
-    #│  ├─ rippled-light.cfg
-    #│  ├─ rippled-api.cfg
-    #│  ├─ rippled-extended.cfg
-    #│  ├─ rippled-validator.cfg
-    #│  ├─ rippled-full.cfg
       - ../configs/rippled-api.cfg:/etc/xrpld/xrpld.cfg:ro
       - ./data-mainnet:/var/lib/xrpld
     ports:
-      - "5005:5005"   # RPC
-      - "6006:6006"   # WS
+      - "6006:6006"   # public WebSocket
       - "51235:51235" # peer

@@ -72,12 +72,37 @@ cd docker
 docker compose -f docker-compose.mainnet.yml up -d --build
 ```
 
-On mainnet `server_state` reaches `full` once the node has synced.
+On mainnet `server_state` reaches `full` once the node has synced. The admin JSON-RPC port listens
+on the container's loopback in every shipped profile, so it is not published; query the node from
+inside the container:
+
+```bash
+docker exec xrpl-mainnet xrpld server_info
+```
+
+### Testnet or devnet in Docker
+
+```bash
+cd docker
+docker compose -f docker-compose.testnet.yml up -d --build   # or docker-compose.devnet.yml
+```
+
+The network comes from the mounted `rippled-testnet.cfg` / `rippled-devnet.cfg` and their validator
+lists, `validators-testnet.txt` / `validators-devnet.txt`. Host ports are shifted (WebSocket 16006 or
+26006) so either can run next to a mainnet node. Devnet often runs ahead of the stable release; a
+node that reports `amendment_blocked` there needs a newer build than `deb-stable` carries.
 
 ### Mainnet on bare metal
 
 ```bash
 sudo bash scripts/setup-mainnet.sh
+```
+
+The script checks the signing key's fingerprint before trusting it and installs the newest build in
+`deb-stable`. To pin a version, as `docker/Dockerfile` does, pass it:
+
+```bash
+sudo XRPLD_VERSION=3.4.1-2 bash scripts/setup-mainnet.sh
 ```
 
 ### Restart after a config change
@@ -95,6 +120,7 @@ docker compose -f docker-compose.standalone.yml up -d --build --force-recreate
 | `rippled-api.cfg` | ~2–3 hours | API servers |
 | `rippled-extended.cfg` | ~1 day | analytics over a short window |
 | `rippled-standalone.cfg` | its own chain | local development |
+| `rippled-testnet.cfg`, `rippled-devnet.cfg` | 256 ledgers | the light profile on a test network |
 | `rippled-validator.cfg` | recent ledgers | validator, needs a `validator_token` |
 | `rippled-full.cfg` | complete | 12+ TB, only if you genuinely need it |
 
@@ -115,21 +141,28 @@ reason once, on `Unknown feature: NonFungibleTokensV1`.
 Generate it from the version you run instead:
 
 ```bash
-bash scripts/generate-amendments.sh 3.4.0
+bash scripts/generate-amendments.sh 3.4.1
 ```
 
 The version you pass should match the one pinned in `docker/Dockerfile`.
 
 ## What is checked automatically
 
-`.github/workflows/check-channel.yml`, weekly and on every pull request:
+`.github/workflows/check-channel.yml`, weekly and on every push or pull request that touches
+`configs/`, `docker/` or `scripts/`. Each job fails rather than warns:
 
-1. compares the pinned version against the newest in `deb-stable`, and looks at when the channel
-   index last changed at all — a channel that has stopped shows up as an age that keeps growing;
-2. starts a standalone node from these very files and waits for a usable `server_state`.
+1. `pin` compares the pinned version against the newest in `deb-stable`, and checks when the channel
+   index last changed at all — a channel that has stopped shows up as an age that keeps growing. On
+   a scheduled run a stale pin also opens a `pin-behind` issue, closed again once the pin catches up;
+2. `stand` starts a standalone node from these very files and waits for a usable `server_state`, then
+   checks that the mainnet, testnet and devnet compose files parse;
+3. `bare-metal` runs `scripts/setup-mainnet.sh` on a clean Ubuntu runner and waits for the node to
+   answer `server_info`.
 
-The second step exists because reading a diff does not catch a config carrying a retired amendment
-name, and starting the node catches it immediately.
+The pin check used to only warn, and stayed green for over a month while the pin sat behind 3.4.1.
+The `stand` job exists because reading a diff does not catch a config carrying a retired amendment
+name, and starting the node catches it immediately. The `bare-metal` job exists because the install
+script once wrote a codename suite that `deb-stable` does not have, and nothing ran it.
 
 ## Validator
 

@@ -1,5 +1,15 @@
-version: "3.8"
-
+# Devnet node built from docker/Dockerfile.
+#
+# The network is chosen by the mounted config and validator list, not by an environment variable:
+# rippled-devnet.cfg sets the devnet hub and [network_id], and validators-devnet.txt the validator
+# list that actually decides which chain the node follows.
+#
+# Host ports are shifted so this can run next to a mainnet node.
+# Admin JSON-RPC stays inside the container:
+#   docker exec xrpl-devnet xrpld server_info
+#
+# Devnet often runs ahead of the stable release this image installs. If the node reports
+# amendment_blocked, devnet needs a newer build than deb-stable carries.
 services:
   rippled-devnet:
     build:
@@ -8,12 +18,10 @@ services:
     image: xrpld-local
     container_name: xrpl-devnet
     restart: unless-stopped
-    environment:
-      - NETWORK=devnet
     volumes:
-      - ../configs/rippled-light.cfg:/etc/xrpld/xrpld.cfg:ro
+      - ../configs/rippled-devnet.cfg:/etc/xrpld/xrpld.cfg:ro
+      - ../configs/validators-devnet.txt:/etc/xrpld/validators-devnet.txt:ro
       - ./data-devnet:/var/lib/xrpld
     ports:
-      - "25005:5005"
-      - "26006:6006"
-      - "251235:51235"
+      - "26006:6006"   # public WebSocket
+      - "51237:51235" # peer
