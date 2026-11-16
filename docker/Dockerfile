@@ -16,7 +16,7 @@ RUN install -m 0755 -d /etc/apt/keyrings \
 # Pin it: an unpinned image rebuilds into a different node whenever the channel moves, and a
 # node that changed under you is the hardest kind of incident to read. check-channel.yml says
 # when a newer version is out.
-ARG XRPLD_VERSION=3.4.0-1
+ARG XRPLD_VERSION=3.4.1-2
 RUN echo "deb [signed-by=/etc/apt/keyrings/xrplf.asc] https://packages.xrplf.org/repository/deb-stable any main" > /etc/apt/sources.list.d/xrplf.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends "xrpld=${XRPLD_VERSION}" \
