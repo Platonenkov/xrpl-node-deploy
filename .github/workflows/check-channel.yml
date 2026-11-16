@@ -8,14 +8,17 @@ name: Channel and stand check
 # reachable and one that is alive, so `setup-mainnet.sh | bash` quietly installed a node a release
 # behind, and the configs listed amendments that a current rippled rejects at startup.
 #
-# So this workflow does not ask whether the host answers. It asks two questions that a frozen
-# channel and a stale config cannot both pass:
+# It then rotted a second time while this workflow was watching. The pin fell behind 3.4.1 and the
+# check only emitted a warning, so every weekly run stayed green for over a month; and
+# setup-mainnet.sh wrote a codename suite that does not exist in deb-stable, which nothing ran.
+# Hence the three jobs below, each of which fails rather than warns:
 #
-#   1. Is the pinned version still the newest in deb-stable, and how old is the newest?
-#      A channel that stops moving shows up as an age that keeps growing.
-#   2. Does a node actually start from these files? The standalone stand is raised for real. That
-#      is what catches a retired amendment name in a config - the failure mode that took the pack
-#      down after 3.4.0, and one no amount of reading the diff would have found.
+#   pin         - the pinned version is the newest in deb-stable, and the channel is still moving.
+#                 On a scheduled run a stale pin also opens (or comments on) a tracking issue.
+#   stand       - a standalone node actually starts from these files. That is what catches a
+#                 retired amendment name in a config, which no amount of reading the diff finds.
+#   bare-metal  - scripts/setup-mainnet.sh runs end to end on a clean Ubuntu runner, so a broken
+#                 sources line, key check or package name fails here and not on an operator's host.
 
 on:
   schedule:
@@ -43,18 +46,23 @@ permissions:
 env:
   PACKAGES_URL: https://packages.xrplf.org/repository/deb-stable/dists/any/main/binary-amd64/Packages
   DOCKERFILE: docker/Dockerfile
-  # How far behind the channel's newest build the pin may fall before this is called out.
+  # A channel whose index has not changed for this long has either stopped or moved elsewhere.
   MAX_AGE_DAYS: 45
+  ISSUE_LABEL: pin-behind
 
 jobs:
-  check:
+  pin:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Compare the pin against deb-stable
+        id: compare
         run: |
           set -euo pipefail
 
@@ -79,31 +87,87 @@ jobs:
 
           echo "pinned:  $pinned"
           echo "newest:  $newest"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
+
+          failed=0
 
           # A reachable index is not a live one, so the age of its newest build is the signal that
-          # matters. Debian releases roughly monthly; a channel whose newest build predates
-          # MAX_AGE_DAYS has either stopped or moved elsewhere, and both need a human.
+          # matters.
           last_modified=$(curl -sfI --max-time 30 "$PACKAGES_URL" | tr -d '\r' \
             | sed -n -E 's/^[Ll]ast-[Mm]odified: (.+)$/\1/p')
-          if [ -n "$last_modified" ]; then
+          if [ -z "$last_modified" ]; then
+            echo "::error::the deb-stable index sent no Last-Modified header, so its age cannot be checked"
+            failed=1
+          else
             age=$(( ( $(date -u +%s) - $(date -u -d "$last_modified" +%s) ) / 86400 ))
             echo "index last modified: $last_modified (${age}d ago)"
             if [ "$age" -gt "$MAX_AGE_DAYS" ]; then
-              echo "::warning::the deb-stable index has not changed in ${age} days - check whether packaging moved again"
+              echo "::error::the deb-stable index has not changed in ${age} days - check whether packaging moved again"
+              failed=1
             fi
           fi
 
           if [ "$pinned" != "$newest" ]; then
-            echo "::warning::pin $pinned is behind $newest; bump ARG XRPLD_VERSION in $DOCKERFILE and rerun scripts/generate-amendments.sh"
+            echo "::error::pin $pinned is behind $newest; bump ARG XRPLD_VERSION in $DOCKERFILE and run scripts/generate-amendments.sh with the matching tag"
+            echo "behind=true" >> "$GITHUB_OUTPUT"
+            failed=1
           else
             echo "Pin is the newest build in deb-stable."
+            echo "behind=false" >> "$GITHUB_OUTPUT"
           fi
+
+          exit "$failed"
+
+      # A red scheduled run notifies one person once; an open issue stays visible until the pin
+      # moves. Only scheduled and manual runs file it, so a push that is mid-bump does not.
+      - name: File or update the tracking issue
+        if: failure() && steps.compare.outputs.behind == 'true' && github.event_name != 'push' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.compare.outputs.pinned }}
+          NEWEST: ${{ steps.compare.outputs.newest }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh label create "$ISSUE_LABEL" --color D93F0B --description "xrpld pin is behind deb-stable" 2>/dev/null || true
+          body="The xrpld pin in \`$DOCKERFILE\` is \`$PINNED\`; deb-stable now carries \`$NEWEST\`.
+
+          To bump:
+
+          1. Set \`ARG XRPLD_VERSION=$NEWEST\` in \`$DOCKERFILE\`.
+          2. Run \`bash scripts/generate-amendments.sh <tag>\` with the matching rippled tag.
+          3. Update the version in the generator examples in README.md and docs/.
+
+          Run: $RUN_URL"
+          existing=$(gh issue list --label "$ISSUE_LABEL" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "xrpld pin $PINNED is behind $NEWEST" --label "$ISSUE_LABEL" --body "$body"
+          fi
+
+      - name: Close the tracking issue once the pin is current
+        if: success() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.compare.outputs.pinned }}
+        run: |
+          set -euo pipefail
+          for n in $(gh issue list --label "$ISSUE_LABEL" --state open --json number --jq '.[].number'); do
+            gh issue close "$n" --comment "The pin is now $PINNED, the newest build in deb-stable."
+          done
+
+  stand:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Start the standalone stand
         working-directory: docker
-        run: |
-          set -euo pipefail
-          docker compose -f docker-compose.standalone.yml up -d --build
+        run: docker compose -f docker-compose.standalone.yml up -d --build
 
       - name: Wait for the node to answer
         run: |
@@ -134,3 +198,43 @@ jobs:
         if: always()
         working-directory: docker
         run: docker compose -f docker-compose.standalone.yml down -v || true
+
+      # The network compose files are not started (they would sync a real network), but they
+      # must at least parse: a host port above 65535 once sat in two of them unnoticed.
+      - name: Validate the network compose files
+        working-directory: docker
+        run: |
+          set -euo pipefail
+          for f in docker-compose.mainnet.yml docker-compose.testnet.yml docker-compose.devnet.yml; do
+            echo "== $f"
+            docker compose -f "$f" config --quiet
+          done
+
+  bare-metal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Runs the script exactly as an operator would, on a host with systemd. The node starts with
+      # the packaged mainnet configuration; it is not left to sync, only checked that it answers.
+      - name: Run setup-mainnet.sh
+        run: sudo bash scripts/setup-mainnet.sh
+
+      - name: Wait for the node to answer
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 30); do
+            if out=$(sudo xrpld server_info 2>/dev/null) && printf '%s' "$out" | grep -q '"build_version"'; then
+              printf '%s\n' "$out" | grep -E '"(build_version|server_state)"'
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::xrpld installed by setup-mainnet.sh never answered server_info"
+          exit 1
+
+      - name: Service log on failure
+        if: failure()
+        run: sudo journalctl -u xrpld --no-pager -n 80 || true
