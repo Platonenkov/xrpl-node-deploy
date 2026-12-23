@@ -11,14 +11,22 @@ name: Channel and stand check
 # It then rotted a second time while this workflow was watching. The pin fell behind 3.4.1 and the
 # check only emitted a warning, so every weekly run stayed green for over a month; and
 # setup-mainnet.sh wrote a codename suite that does not exist in deb-stable, which nothing ran.
-# Hence the three jobs below, each of which fails rather than warns:
+# In December 2026 a third kind of rot turned up: every network profile lacked an admin address, so
+# log rotation was refused, the validator profile put its databases in /etc, and the AWS template
+# could not finish on Amazon Linux. No job had ever started those files.
+#
+# Hence the jobs below, each of which fails rather than warns:
 #
 #   pin         - the pinned version is the newest in deb-stable, and the channel is still moving.
 #                 On a scheduled run a stale pin also opens (or comments on) a tracking issue.
 #   stand       - a standalone node actually starts from these files. That is what catches a
 #                 retired amendment name in a config, which no amount of reading the diff finds.
+#   profiles    - every network profile starts on the pinned build and accepts log rotation.
 #   bare-metal  - scripts/setup-mainnet.sh runs end to end on a clean Ubuntu runner, so a broken
 #                 sources line, key check or package name fails here and not on an operator's host.
+#   cloud-init  - the DigitalOcean and Hetzner templates run the way cloud-init would run them.
+#   aws         - the EC2 user-data installs a node on Amazon Linux.
+#   shellcheck  - the shell scripts.
 
 on:
   schedule:
@@ -31,12 +39,14 @@ on:
     paths:
       - 'configs/**'
       - 'docker/**'
+      - 'providers/**'
       - 'scripts/**'
       - '.github/workflows/check-channel.yml'
   pull_request:
     paths:
       - 'configs/**'
       - 'docker/**'
+      - 'providers/**'
       - 'scripts/**'
       - '.github/workflows/check-channel.yml'
 
@@ -137,7 +147,8 @@ jobs:
 
           1. Set \`ARG XRPLD_VERSION=$NEWEST\` in \`$DOCKERFILE\`.
           2. Run \`bash scripts/generate-amendments.sh <tag>\` with the matching rippled tag.
-          3. Update the version in the generator examples in README.md and docs/.
+          3. Update the version in the examples in README.md, docs/ and scripts/setup-mainnet.sh.
+          4. Run \`bash scripts/test-profiles.sh\`.
 
           Run: $RUN_URL"
           existing=$(gh issue list --label "$ISSUE_LABEL" --state open --json number --jq '.[0].number // empty')
@@ -210,6 +221,16 @@ jobs:
             docker compose -f "$f" config --quiet
           done
 
+  profiles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start every network profile
+        run: bash scripts/test-profiles.sh
+
   bare-metal:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -217,24 +238,102 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Runs the script exactly as an operator would, on a host with systemd. The node starts with
-      # the packaged mainnet configuration; it is not left to sync, only checked that it answers.
+      # Runs the script exactly as an operator would, on a host with systemd. The node is not left to
+      # sync, only checked that it answers.
       - name: Run setup-mainnet.sh
-        run: sudo bash scripts/setup-mainnet.sh
+        run: sudo PROFILE=api bash scripts/setup-mainnet.sh
 
-      - name: Wait for the node to answer
+      # A held package and a service that already runs is what an upgrade looks like.
+      - name: Run it again, as an upgrade would
+        run: sudo PROFILE=api bash scripts/setup-mainnet.sh
+
+      - name: Check the service settings
         run: |
           set -euo pipefail
-          for _ in $(seq 1 30); do
-            if out=$(sudo xrpld server_info 2>/dev/null) && printf '%s' "$out" | grep -q '"build_version"'; then
-              printf '%s\n' "$out" | grep -E '"(build_version|server_state)"'
-              exit 0
-            fi
-            sleep 5
+          apt-mark showhold | grep -x xrpld
+          systemctl show xrpld -p TimeoutStopUSec | grep -x 'TimeoutStopUSec=10min'
+
+      - name: Rotate the log with the packaged rule
+        run: |
+          set -euo pipefail
+          sudo logrotate -f /etc/logrotate.d/xrpld
+          sudo test -e /var/log/xrpld/debug.log || { echo "::error::the node did not reopen its log"; exit 1; }
+
+      - name: Run the host and node checks
+        run: |
+          # The runner is no node host and the node has not synced: these must report, not pass.
+          for s in check-host check-node; do
+            rc=0
+            sudo bash "scripts/$s.sh" || rc=$?
+            [ "$rc" -le 1 ] || { echo "::error::$s.sh broke with exit code $rc"; exit 1; }
           done
-          echo "::error::xrpld installed by setup-mainnet.sh never answered server_info"
-          exit 1
 
       - name: Service log on failure
         if: failure()
-        run: sudo journalctl -u xrpld --no-pager -n 80 || true
+        run: |
+          sudo journalctl -u xrpld --no-pager -n 40 || true
+          sudo tail -n 40 /var/log/xrpld/debug.log || true
+
+  cloud-init:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [digitalocean, hetzner]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the template against the cloud-init schema
+        run: |
+          command -v cloud-init >/dev/null || { sudo apt-get update && sudo apt-get install -y cloud-init; }
+          cloud-init schema --config-file "providers/${{ matrix.provider }}/cloud-init-mainnet.yaml"
+
+      # The template downloads the setup script and the profile, so point it at this commit.
+      - name: Run what cloud-init would run
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          TEMPLATE: providers/${{ matrix.provider }}/cloud-init-mainnet.yaml
+        run: |
+          set -euo pipefail
+          sed "s/REPO_REF=main/REPO_REF=$SHA/" "$TEMPLATE" > template.yaml
+          grep -q "REPO_REF=$SHA" template.yaml
+          python3 - <<'PY'
+          import yaml
+          t = yaml.safe_load(open("template.yaml"))
+          open("env", "w").write(t["write_files"][0]["content"])
+          open("run.sh", "w").write("#!/bin/sh\n" + "\n".join(t["runcmd"]))
+          PY
+          sudo cp env /etc/xrpl-node-deploy.env
+          sudo sh run.sh
+          sudo xrpld server_info | grep '"build_version"'
+          profile=$(sed -n 's/^PROFILE=//p' env)
+          sudo cmp /etc/xrpld/xrpld.cfg "configs/rippled-$profile.cfg"
+
+  aws:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # A container has no systemd, so a stub records what the script asked of it.
+      - name: Run the user-data on Amazon Linux
+        run: |
+          set -euo pipefail
+          printf '#!/bin/sh\necho "$*" >> /tmp/systemctl.log\n' > systemctl
+          chmod +x systemctl
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/systemctl:/usr/local/bin/systemctl:ro" amazonlinux:2023 bash -ec '
+            bash /src/providers/aws/userdata-mainnet.sh
+            rpm -q xrpld
+            grep -q "^\[server\]" /etc/xrpld/xrpld.cfg
+            grep -x "enable --now xrpld" /tmp/systemctl.log'
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning scripts/*.sh docker/*.sh providers/aws/*.sh
