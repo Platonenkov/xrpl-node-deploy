@@ -16,10 +16,16 @@ RUN install -m 0755 -d /etc/apt/keyrings \
 # Pin it: an unpinned image rebuilds into a different node whenever the channel moves, and a
 # node that changed under you is the hardest kind of incident to read. check-channel.yml says
 # when a newer version is out.
-ARG XRPLD_VERSION=3.4.1-2
+ARG XRPLD_VERSION=3.5.0-1
+# Retried because the CDN in front of packages.xrplf.org has answered 404 for minutes at a time for
+# a package its index lists, and apt treats a 404 as final.
 RUN echo "deb [signed-by=/etc/apt/keyrings/xrplf.asc] https://packages.xrplf.org/repository/deb-stable any main" > /etc/apt/sources.list.d/xrplf.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends "xrpld=${XRPLD_VERSION}" \
+    && for attempt in 1 2 3 4 5 6; do \
+         apt-get install -y --no-install-recommends "xrpld=${XRPLD_VERSION}" && break; \
+         [ "$attempt" = 6 ] && exit 1; \
+         echo "xrpld download failed (attempt $attempt), retrying in 20 s" >&2; sleep 20; \
+       done \
     && rm -rf /var/lib/apt/lists/*
 
 # setpriv comes from util-linux, already in the base image; the entrypoint uses it to drop
