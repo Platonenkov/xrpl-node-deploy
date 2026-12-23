@@ -1,24 +1,23 @@
 #cloud-config
+# Install a mainnet node on first boot. Paste into the user-data field when creating the server.
+#
+# PROFILE is a file from configs/ (light, api, extended, full); see docs/profiles.md for the machine
+# each one needs. REPO_REF is the branch, tag or commit to install from: set it to a commit to get
+# the same result every time.
 package_update: true
 packages:
-  - apt-transport-https
   - ca-certificates
-  - wget
-  - gnupg
-  - lsb-release
+  - curl
+
+write_files:
+  - path: /etc/xrpl-node-deploy.env
+    content: |
+      PROFILE=light
+      REPO_REF=main
 
 runcmd:
-  - mkdir -p /etc/apt/keyrings
-  - wget -qO- https://packages.xrplf.org/xrplf.asc > /etc/apt/keyrings/xrplf.asc
   - |
-    CODENAME=$(lsb_release -sc)
-    echo "deb [signed-by=/etc/apt/keyrings/xrplf.asc] https://packages.xrplf.org/repository/deb-stable any main" > /etc/apt/sources.list.d/xrplf.list
-  - apt update
-  - apt install -y xrpld
-  - systemctl stop xrpld || true
-  - mkdir -p /etc/xrpld
-  - curl -o /etc/xrpld/xrpld.cfg https://files.example.org/xrpl/rippled-light.cfg
-  - mkdir -p /var/log/xrpld
-  - chown xrpld:xrpld /var/log/xrpld
-  - systemctl enable xrpld
-  - systemctl start xrpld
+    set -eu
+    set -a; . /etc/xrpl-node-deploy.env; set +a
+    curl -fsSL "https://raw.githubusercontent.com/Platonenkov/xrpl-node-deploy/$REPO_REF/scripts/setup-mainnet.sh" -o /root/setup-mainnet.sh
+    bash /root/setup-mainnet.sh
