@@ -18,6 +18,10 @@ services:
     image: xrpld-local
     container_name: xrpl-devnet
     restart: unless-stopped
+    # A stop flushes the databases, which takes minutes. Docker kills the node after 10 s by default.
+    stop_grace_period: 10m
+    ulimits:
+      nofile: 65536
     volumes:
       - ../configs/rippled-devnet.cfg:/etc/xrpld/xrpld.cfg:ro
       - ../configs/validators-devnet.txt:/etc/xrpld/validators-devnet.txt:ro
