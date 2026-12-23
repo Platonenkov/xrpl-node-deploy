@@ -1,5 +1,8 @@
 # Run a mainnet node on bare metal
 
+`sudo PROFILE=api bash scripts/setup-mainnet.sh` does the first part of this guide for you. Read on to
+know what it does, or to do it by hand.
+
 This guide takes a fresh Debian or Ubuntu server to a synced XRP Ledger mainnet node, and then
 optionally to one that serves public WebSocket traffic over TLS.
 
@@ -16,7 +19,8 @@ onward is only needed if clients outside the machine will connect.
 You need:
 
 - Debian 11+ or Ubuntu 22.04+ with root or `sudo`
-- disk sized for the profile you intend to run — see [configuration profiles](profiles.md)
+- RAM and disk for the profile you intend to run — see [configuration profiles](profiles.md), and
+  check the machine with `sudo bash scripts/check-host.sh`
 - a domain name pointing at the server, if you want public WSS
 
 Throughout, replace `node.example.org` with your own hostname.
@@ -101,7 +105,11 @@ Packages come from the XRP Ledger Foundation at `packages.xrplf.org`.
 ```bash
 sudo apt update
 sudo apt install -y xrpld
+sudo apt-mark hold xrpld
 ```
+
+The hold keeps apt from upgrading the node at a time nobody chose. From here on you
+[upgrade it yourself](operations.md#upgrade), so watch for releases.
 
 The package installs a systemd unit and starts it. It puts files here:
 
@@ -121,8 +129,8 @@ systemctl status xrpld
 
 ## Choose a profile
 
-The shipped config keeps more history than most deployments need. Copy in the profile that matches
-your use — see [configuration profiles](profiles.md) for the sizing table:
+The shipped config keeps about half an hour of history and opens no public port. Copy in the profile
+that matches your use — see [configuration profiles](profiles.md) for the sizing table:
 
 ```bash
 sudo cp configs/rippled-api.cfg /etc/xrpld/xrpld.cfg
@@ -131,7 +139,7 @@ sudo systemctl restart xrpld
 
 ## Wait for the node to sync
 
-Give it 15–20 minutes on a light profile, considerably longer on the larger ones, then:
+Give it from 5 minutes to an hour, depending on the disk, then:
 
 ```bash
 xrpld server_info
@@ -144,17 +152,21 @@ You are looking for:
 ```
 
 Before that it passes through `connected` and `syncing`. A node that sits in `connected` for a long
-time usually cannot reach peers — check that outbound port 51235 is open.
+time usually cannot reach peers — check that outbound port 51235 is open, then see
+[troubleshooting](troubleshooting.md#the-node-does-not-reach-full).
 
-Watch progress with:
+Watch progress in the log file. The service writes nothing to journald once it runs:
 
 ```bash
-journalctl -u xrpld -f
+sudo tail -f /var/log/xrpld/debug.log
 ```
 
 ## Serve public WSS
 
 Everything below is optional. Skip it if only processes on this machine talk to the node.
+
+Here TLS ends in the node itself. If nginx runs on the machine anyway, it is simpler to end it there:
+see [public WebSocket behind nginx](operations.md#public-websocket-behind-nginx).
 
 ### Issue a certificate
 
@@ -252,12 +264,14 @@ Then send `{"command":"ping"}`. A healthy node answers with `"status":"success"`
 ## Harden the deployment
 
 **Keep the admin port local.** The admin role can stop the node, change its peers, and set a
-validation seed. It must never be reachable from outside:
+validation seed. It must never be reachable from outside. The `admin` line is what grants the role, so keep it on
+this port and on no public one:
 
 ```ini
 [port_rpc_admin_local]
 port = 5005
 ip = 127.0.0.1
+admin = 127.0.0.1
 protocol = http
 ```
 
@@ -279,12 +293,11 @@ instead.
 | Task | Command |
 | --- | --- |
 | Restart | `sudo systemctl restart xrpld` |
-| Follow the log | `journalctl -u xrpld -f` |
+| Follow the log | `sudo tail -f /var/log/xrpld/debug.log` |
+| Check its health | `sudo bash scripts/check-node.sh` |
 | Server state | `xrpld server_info` |
 | Current ledger | `xrpld ledger current` |
-| Upgrade | `sudo apt update && sudo apt install --only-upgrade xrpld` |
-| Hold a version | `sudo apt-mark hold xrpld` |
+| Upgrade | see [upgrade](operations.md#upgrade) |
 
-An upgrade restarts the node. It re-syncs to the current ledger quickly because it does not replay
-history, so the outage is minutes. Configuration files are not overwritten; compare yours against
-the shipped example after a major version.
+Installing a new package does not restart a running node, and a restart takes it out of sync for 10 to
+25 minutes. [Operate a node](operations.md) covers both.
