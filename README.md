@@ -31,7 +31,7 @@ Paths the package installs: binary `/usr/bin/xrpld`, config `/etc/xrpld/xrpld.cf
 | `configs/` | `xrpld.cfg` profiles by how much history you keep |
 | `docker/` | `Dockerfile` and one compose file per network |
 | `providers/` | cloud-init and user-data for AWS, DigitalOcean, Hetzner |
-| `scripts/` | bare-metal install, and the amendment list generator |
+| `scripts/` | bare-metal install, host and node checks, profile test, amendment list generator |
 | `docs/` | the guides listed below |
 
 ## Documentation
@@ -40,6 +40,8 @@ Paths the package installs: binary `/usr/bin/xrpld`, config `/etc/xrpld/xrpld.cf
 | --- | --- |
 | [Configuration profiles](docs/profiles.md) | choosing how much history to keep, and what it costs |
 | [Run a mainnet node on bare metal](docs/mainnet-bare-metal.md) | installing on a server, including public WSS over TLS |
+| [Operate a node](docs/operations.md) | upgrading, restarting, sizing the disk, letting clients in, moving from `rippled` |
+| [Troubleshooting](docs/troubleshooting.md) | the node falls behind, does not start, or fills the disk |
 | [Deploy from a provider template](docs/cloud-providers.md) | first-boot deployment on AWS, DigitalOcean or Hetzner |
 | [Amendments on a standalone chain](docs/standalone-amendments.md) | the local chain behaves like an older node, or refuses to start |
 
@@ -95,14 +97,17 @@ node that reports `amendment_blocked` there needs a newer build than `deb-stable
 ### Mainnet on bare metal
 
 ```bash
-sudo bash scripts/setup-mainnet.sh
+sudo bash scripts/check-host.sh                  # is this machine up to it?
+sudo PROFILE=api bash scripts/setup-mainnet.sh
+sudo bash scripts/check-node.sh                  # once it has synced
 ```
 
 The script checks the signing key's fingerprint before trusting it and installs the newest build in
-`deb-stable`. To pin a version, as `docker/Dockerfile` does, pass it:
+`deb-stable`. It then puts the package on hold, so that apt never upgrades the node on its own: from then
+on [upgrades are yours](docs/operations.md#upgrade). To pin a version, as `docker/Dockerfile` does, pass it:
 
 ```bash
-sudo XRPLD_VERSION=3.4.1-2 bash scripts/setup-mainnet.sh
+sudo XRPLD_VERSION=3.5.0-1 bash scripts/setup-mainnet.sh
 ```
 
 ### Restart after a config change
@@ -116,13 +121,13 @@ docker compose -f docker-compose.standalone.yml up -d --build --force-recreate
 
 | Profile | History | For |
 | --- | --- | --- |
-| `rippled-light.cfg` | 256 ledgers | wallets, backends |
-| `rippled-api.cfg` | ~2–3 hours | API servers |
-| `rippled-extended.cfg` | ~1 day | analytics over a short window |
+| `rippled-light.cfg` | ~2 hours | wallets, backends |
+| `rippled-api.cfg` | ~1 day | API servers |
+| `rippled-extended.cfg` | ~4 days | analytics over a short window |
 | `rippled-standalone.cfg` | its own chain | local development |
-| `rippled-testnet.cfg`, `rippled-devnet.cfg` | 256 ledgers | the light profile on a test network |
-| `rippled-validator.cfg` | recent ledgers | validator, needs a `validator_token` |
-| `rippled-full.cfg` | complete | 12+ TB, only if you genuinely need it |
+| `rippled-testnet.cfg`, `rippled-devnet.cfg` | ~2 hours | the light profile on a test network |
+| `rippled-validator.cfg` | ~1 day | validator, needs a `validator_token` |
+| `rippled-full.cfg` | complete | about 44 TB, only if you genuinely need it |
 
 Applying one on bare metal:
 
@@ -130,6 +135,10 @@ Applying one on bare metal:
 sudo cp configs/rippled-light.cfg /etc/xrpld/xrpld.cfg
 sudo systemctl restart xrpld
 ```
+
+> **If you already use a profile from an earlier version of this repository**, it kept a RocksDB database.
+> The current profiles use NuDB in another directory, and the node does not start on the new
+> configuration until you [reset the database](docs/operations.md#reset-the-database).
 
 ## The amendment list in the standalone profile
 
@@ -141,7 +150,7 @@ reason once, on `Unknown feature: NonFungibleTokensV1`.
 Generate it from the version you run instead:
 
 ```bash
-bash scripts/generate-amendments.sh 3.4.1
+bash scripts/generate-amendments.sh 3.5.0
 ```
 
 The version you pass should match the one pinned in `docker/Dockerfile`.
@@ -149,15 +158,19 @@ The version you pass should match the one pinned in `docker/Dockerfile`.
 ## What is checked automatically
 
 `.github/workflows/check-channel.yml`, weekly and on every push or pull request that touches
-`configs/`, `docker/` or `scripts/`. Each job fails rather than warns:
+`configs/`, `docker/`, `providers/` or `scripts/`. Each job fails rather than warns:
 
 1. `pin` compares the pinned version against the newest in `deb-stable`, and checks when the channel
    index last changed at all — a channel that has stopped shows up as an age that keeps growing. On
    a scheduled run a stale pin also opens a `pin-behind` issue, closed again once the pin catches up;
 2. `stand` starts a standalone node from these very files and waits for a usable `server_state`, then
    checks that the mainnet, testnet and devnet compose files parse;
-3. `bare-metal` runs `scripts/setup-mainnet.sh` on a clean Ubuntu runner and waits for the node to
-   answer `server_info`.
+3. `profiles` starts every network profile on the pinned build and checks that it accepts log rotation.
+   To run it yourself: `bash scripts/test-profiles.sh`;
+4. `bare-metal` runs `scripts/setup-mainnet.sh` twice on a clean Ubuntu runner, as an install and as an
+   upgrade, waits for the node to answer `server_info` and rotates its log;
+5. `cloud-init` and `aws` run the provider templates;
+6. `shellcheck` reads the scripts.
 
 The pin check used to only warn, and stayed green for over a month while the pin sat behind 3.4.1.
 The `stand` job exists because reading a diff does not catch a config carrying a retired amendment
@@ -166,5 +179,6 @@ script once wrote a codename suite that `deb-stable` does not have, and nothing 
 
 ## Validator
 
-`rippled-validator.cfg` carries an empty `[validator_token]` stanza with a placeholder. The token
-comes from the `validator-keys` tool and does not belong in a repository.
+`rippled-validator.cfg` has a placeholder in `[validator_token]`. The token comes from the
+`validator-keys` tool and does not belong in a repository; see
+[the validator profile](docs/profiles.md#the-validator-profile-needs-a-token).

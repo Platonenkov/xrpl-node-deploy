@@ -28,14 +28,14 @@ to send, it needs `[amendments]`.
 ## Generate the lists
 
 ```bash
-bash scripts/generate-amendments.sh 3.4.1
+bash scripts/generate-amendments.sh 3.5.0
 ```
 
 The script reads `features.macro` from that tag of the rippled source and rewrites both sections of
 `configs/rippled-standalone.cfg`. Pass a second argument to write somewhere else:
 
 ```bash
-bash scripts/generate-amendments.sh 3.4.1 /etc/xrpld/xrpld.cfg
+bash scripts/generate-amendments.sh 3.5.0 /etc/xrpld/xrpld.cfg
 ```
 
 The version can also be a commit, which is what you want when the node is a development build rather
