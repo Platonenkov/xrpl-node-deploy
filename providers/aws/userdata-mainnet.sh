@@ -19,14 +19,17 @@ if [ "$PKG" = "apt" ]; then
   echo "deb [signed-by=/etc/apt/keyrings/xrplf.asc] https://packages.xrplf.org/repository/deb-stable any main" > /etc/apt/sources.list.d/xrplf.list
   apt update -y
   apt install -y xrpld
+  apt-mark hold xrpld
 else
-  "$PKG" install -y ca-certificates curl
+  "$PKG" install -y ca-certificates
+  # Amazon Linux ships curl-minimal, which conflicts with the curl package.
+  command -v curl >/dev/null 2>&1 || "$PKG" install -y curl
   rpm --import https://packages.xrplf.org/xrplf.asc
   cat > /etc/yum.repos.d/xrplf.repo <<REPO
 [xrplf-stable]
 name=XRPL Foundation stable
 enabled=1
-baseurl=https://packages.xrplf.org/repository/rpm-stable/$basearch/
+baseurl=https://packages.xrplf.org/repository/rpm-stable/\$basearch/
 gpgcheck=1
 repo_gpgcheck=1
 gpgkey=https://packages.xrplf.org/xrplf.asc
@@ -37,12 +40,12 @@ fi
 # The packages enable and start the service themselves; stop it while the config is replaced.
 systemctl stop xrpld || true
 
-# Point CONFIG_URL at your own copy of one of the profiles in configs/, or drop the file in
-# by another route - user-data has no access to this repository.
-CONFIG_URL="${CONFIG_URL:-}"
+# Any profile from configs/, or a file of your own. Set it to an empty string to keep the
+# configuration the package ships.
+CONFIG_URL="${CONFIG_URL-https://raw.githubusercontent.com/Platonenkov/xrpl-node-deploy/main/configs/rippled-light.cfg}"
 if [ -n "$CONFIG_URL" ]; then
   install -m 0755 -d /etc/xrpld
-  curl -fsS -o /etc/xrpld/xrpld.cfg "$CONFIG_URL"
+  curl -fsSL -o /etc/xrpld/xrpld.cfg "$CONFIG_URL"
 fi
 
 install -m 0755 -d -o xrpld -g xrpld /var/log/xrpld /var/lib/xrpld
